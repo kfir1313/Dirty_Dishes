@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: dirty-dishes
+    runtime: node
+    plan: starter
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: DATA_DIR
+        value: /var/data
+      - key: GEMINI_API_KEY
+        sync: false
+    disk:
+      name: dirty-dishes-data
+      mountPath: /var/data
+      sizeGB: 1
