@@ -144,7 +144,7 @@ async function callGeminiRecipeExtractor(
 Return ONLY valid JSON.`;
 
   const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+    `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(
       apiKey
     )}`,
     {
@@ -471,7 +471,7 @@ app.post('/api/generate-subtitle', async (req, res) => {
     const prompt = `Write a single appetizing, concise 1-sentence recipe subtitle/description (12-22 words, plain text, no quotes) for this recipe:\nTitle: ${title || 'Recipe'}\nIngredients: ${(ingredients || []).slice(0, 12).join(', ')}\nSteps: ${(steps || []).slice(0, 5).join(' ')}`;
 
     const apiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(
+      `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(
         apiKey
       )}`,
       {
