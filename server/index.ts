@@ -133,32 +133,44 @@ async function callGeminiWithFallback(
   let lastError = 'Gemini API request failed.';
 
   for (const model of GEMINI_MODELS) {
-    const res = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+    try {
+      const res = await fetch(
+        `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+          apiKey
+        )}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+          signal: AbortSignal.timeout(20000),
+        }
+      );
+
+      if (res.ok) {
+        const data = (await res.json()) as {
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        };
+        const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+        if (text) return text;
+        lastError = `Gemini (${model}) returned an empty response.`;
+        continue;
       }
-    );
 
-    if (res.ok) {
-      const data = (await res.json()) as {
-        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-      };
-      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-      if (text) return text;
-      lastError = `Gemini (${model}) returned an empty response.`;
-      continue;
-    }
-
-    const errText = await res.text();
-    lastError = `Gemini API error (${model}, ${res.status}): ${errText.slice(0, 200)}`;
-    // Only fail immediately on invalid API key (401/403); otherwise try next fallback model
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(lastError);
+      const errText = await res.text();
+      lastError = `Gemini API error (${model}, ${res.status}): ${errText.slice(0, 200)}`;
+      console.warn(lastError);
+      // Only fail immediately on invalid API key (401/403); otherwise try next fallback model
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(lastError);
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.startsWith('Gemini API error (')) {
+        if (err.message.includes(', 401)') || err.message.includes(', 403)')) throw err;
+        lastError = err.message;
+      } else {
+        lastError = `Gemini (${model}) request failed: ${err instanceof Error ? err.message : 'timeout'}`;
+        console.warn(lastError);
+      }
     }
   }
 
@@ -317,14 +329,26 @@ app.post('/api/extract-url', async (req, res) => {
       return;
     }
 
-    const response = await fetch(url, {
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
-      },
-      redirect: 'follow',
-    });
+    let response: Response;
+    try {
+      response = await fetch(url, {
+        headers: {
+          'User-Agent':
+            'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36',
+          Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        },
+        redirect: 'follow',
+        signal: AbortSignal.timeout(15000),
+      });
+    } catch (fetchErr) {
+      const isTimeout = fetchErr instanceof Error && (fetchErr.name === 'TimeoutError' || fetchErr.name === 'AbortError');
+      res.status(504).json({
+        error: isTimeout
+          ? 'The recipe website took too long to respond (15s timeout). Try copying & pasting the recipe text instead.'
+          : 'Could not reach that URL. Try copying & pasting the recipe text instead.',
+      });
+      return;
+    }
 
     if (!response.ok) {
       res.status(502).json({
@@ -423,24 +447,29 @@ app.post('/api/extract-image', async (req, res) => {
     }
 
     const base64Data = imageBase64.includes(',') ? imageBase64.split(',')[1] : imageBase64;
-    const aiRecipe = await callGeminiRecipeExtractor(apiKey, [
-      {
-        inlineData: {
-          mimeType,
-          data: base64Data,
+    try {
+      const aiRecipe = await callGeminiRecipeExtractor(apiKey, [
+        {
+          inlineData: {
+            mimeType,
+            data: base64Data,
+          },
         },
-      },
-    ]);
+      ]);
 
-    res.json({
-      needsClientOcr: false,
-      recipe: {
-        ...aiRecipe,
-        steps: Array.isArray(aiRecipe.steps)
-          ? aiRecipe.steps.map((s) => ({ text: String(s) }))
-          : [],
-      },
-    });
+      res.json({
+        needsClientOcr: false,
+        recipe: {
+          ...aiRecipe,
+          steps: Array.isArray(aiRecipe.steps)
+            ? aiRecipe.steps.map((s) => ({ text: String(s) }))
+            : [],
+        },
+      });
+    } catch (aiErr) {
+      console.warn('Gemini image extraction failed, falling back to client OCR:', aiErr);
+      res.json({ needsClientOcr: true });
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to extract recipe from image.';
     res.status(500).json({ error: message });
@@ -460,16 +489,21 @@ app.post('/api/extract-text-ai', async (req, res) => {
       return;
     }
 
-    const aiRecipe = await callGeminiRecipeExtractor(apiKey, [{ text }]);
-    res.json({
-      useLocalParser: false,
-      recipe: {
-        ...aiRecipe,
-        steps: Array.isArray(aiRecipe.steps)
-          ? aiRecipe.steps.map((s) => ({ text: String(s) }))
-          : [],
-      },
-    });
+    try {
+      const aiRecipe = await callGeminiRecipeExtractor(apiKey, [{ text }]);
+      res.json({
+        useLocalParser: false,
+        recipe: {
+          ...aiRecipe,
+          steps: Array.isArray(aiRecipe.steps)
+            ? aiRecipe.steps.map((s) => ({ text: String(s) }))
+            : [],
+        },
+      });
+    } catch (aiErr) {
+      console.warn('Gemini text extraction failed, falling back to local parser:', aiErr);
+      res.json({ useLocalParser: true });
+    }
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to parse text with AI.';
     res.status(500).json({ error: message });
