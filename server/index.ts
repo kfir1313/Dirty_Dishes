@@ -124,6 +124,47 @@ function parseServings(yieldVal: unknown): number {
   return m ? Math.max(1, parseInt(m[1], 10)) : 4;
 }
 
+const GEMINI_MODELS = ['gemini-4-hydrogen', 'gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+async function callGeminiWithFallback(
+  apiKey: string,
+  payload: Record<string, unknown>
+): Promise<string> {
+  let lastError = 'Gemini API request failed.';
+
+  for (const model of GEMINI_MODELS) {
+    const res = await fetch(
+      `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(
+        apiKey
+      )}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      }
+    );
+
+    if (res.ok) {
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      };
+      const text = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
+      if (text) return text;
+      lastError = `Gemini (${model}) returned an empty response.`;
+      continue;
+    }
+
+    const errText = await res.text();
+    lastError = `Gemini API error (${model}, ${res.status}): ${errText.slice(0, 200)}`;
+    // Only fail immediately on invalid API key (401/403); otherwise try next fallback model
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(lastError);
+    }
+  }
+
+  throw new Error(lastError);
+}
+
 async function callGeminiRecipeExtractor(
   apiKey: string,
   parts: Array<Record<string, unknown>>
@@ -143,33 +184,13 @@ async function callGeminiRecipeExtractor(
 }
 Return ONLY valid JSON.`;
 
-  const res = await fetch(
-    `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(
-      apiKey
-    )}`,
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        contents: [{ parts: [{ text: prompt }, ...parts] }],
-        generationConfig: {
-          responseMimeType: 'application/json',
-          temperature: 0.1,
-        },
-      }),
-    }
-  );
-
-  if (!res.ok) {
-    const errText = await res.text();
-    throw new Error(`Gemini API error (${res.status}): ${errText.slice(0, 200)}`);
-  }
-
-  const data = (await res.json()) as {
-    candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-  };
-  const text = data.candidates?.[0]?.content?.parts?.[0]?.text;
-  if (!text) throw new Error('Gemini returned an empty response');
+  const text = await callGeminiWithFallback(apiKey, {
+    contents: [{ parts: [{ text: prompt }, ...parts] }],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      temperature: 0.1,
+    },
+  });
   return JSON.parse(text) as Record<string, unknown>;
 }
 
@@ -470,30 +491,10 @@ app.post('/api/generate-subtitle', async (req, res) => {
 
     const prompt = `Write a single appetizing, concise 1-sentence recipe subtitle/description (12-22 words, plain text, no quotes) for this recipe:\nTitle: ${title || 'Recipe'}\nIngredients: ${(ingredients || []).slice(0, 12).join(', ')}\nSteps: ${(steps || []).slice(0, 5).join(' ')}`;
 
-    const apiRes = await fetch(
-      `https://generativelanguage.googleapis.com/v1beta/models/gemini-4-hydrogen:generateContent?key=${encodeURIComponent(
-        apiKey
-      )}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [{ parts: [{ text: prompt }] }],
-          generationConfig: { temperature: 0.5 },
-        }),
-      }
-    );
-
-    if (!apiRes.ok) {
-      const errText = await apiRes.text();
-      throw new Error(`Gemini API error (${apiRes.status}): ${errText.slice(0, 200)}`);
-    }
-
-    const data = (await apiRes.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-    };
-    const subtitle = data.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
-    if (!subtitle) throw new Error('Gemini returned an empty subtitle');
+    const subtitle = await callGeminiWithFallback(apiKey, {
+      contents: [{ parts: [{ text: prompt }] }],
+      generationConfig: { temperature: 0.5 },
+    });
     res.json({ useLocalFallback: false, subtitle });
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Failed to generate subtitle.';
