@@ -1,14 +1,16 @@
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import {
   BookOpen,
   CalendarHeart,
   Check,
   Clock,
+  Download,
   Layers,
   Plus,
   Search,
   Tag,
   Trash2,
+  Upload,
   Users,
   X,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ interface RecipesLibraryViewProps {
   onSelectRecipe: (id: string) => void;
   onDeleteRecipe: (id: string) => void;
   onImportNew: () => void;
+  onImportBackup: (data: { recipes: Recipe[]; mealGroups: MealGroup[] }) => Promise<number>;
   onCreateMealGroup: (name: string, notes?: string) => void;
   onDeleteMealGroup: (groupId: string) => void;
   onToggleRecipeInGroup: (groupId: string, recipeId: string) => void;
@@ -33,6 +36,7 @@ export const RecipesLibraryView: React.FC<RecipesLibraryViewProps> = ({
   onSelectRecipe,
   onDeleteRecipe,
   onImportNew,
+  onImportBackup,
   onCreateMealGroup,
   onDeleteMealGroup,
   onToggleRecipeInGroup,
@@ -48,6 +52,39 @@ export const RecipesLibraryView: React.FC<RecipesLibraryViewProps> = ({
   const [pickerOpenGroupId, setPickerOpenGroupId] = useState<string | null>(null);
   const [pickerSearch, setPickerSearch] = useState('');
   const [pickerTag, setPickerTag] = useState<string | null>(null);
+  const [backupStatus, setBackupStatus] = useState<string | null>(null);
+  const backupInputRef = useRef<HTMLInputElement>(null);
+
+  const handleExportBackup = () => {
+    const payload = JSON.stringify({ recipes, mealGroups }, null, 2);
+    const blob = new Blob([payload], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `dirty-dishes-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    setBackupStatus('Backup downloaded!');
+    setTimeout(() => setBackupStatus(null), 2500);
+  };
+
+  const handleBackupFile = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as { recipes?: Recipe[]; mealGroups?: MealGroup[] };
+      const count = await onImportBackup({
+        recipes: Array.isArray(parsed.recipes) ? parsed.recipes : [],
+        mealGroups: Array.isArray(parsed.mealGroups) ? parsed.mealGroups : [],
+      });
+      setBackupStatus(`Imported ${count} recipe${count === 1 ? '' : 's'}!`);
+      setTimeout(() => setBackupStatus(null), 3000);
+    } catch {
+      setBackupStatus('Invalid backup file.');
+      setTimeout(() => setBackupStatus(null), 3000);
+    }
+    if (backupInputRef.current) backupInputRef.current.value = '';
+  };
 
   const allTags = useMemo(() => {
     const set = new Set<string>();
@@ -180,6 +217,36 @@ export const RecipesLibraryView: React.FC<RecipesLibraryViewProps> = ({
           <p className="mt-0.5 text-sm text-[#6B5E53]">
             Browse all saved recipes by tag or organize upcoming meals in one place.
           </p>
+          <div className="mt-2.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={handleExportBackup}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] px-2.5 py-1 text-xs font-medium text-[#4A4038] hover:bg-[#EFE8DD]"
+              title="Download all recipes & meal groups as a backup file"
+            >
+              <Download className="h-3.5 w-3.5 text-[#C85A32]" />
+              <span>Export Backup</span>
+            </button>
+            <input
+              ref={backupInputRef}
+              type="file"
+              accept=".json,application/json"
+              className="hidden"
+              onChange={(e) => handleBackupFile(e.target.files?.[0])}
+            />
+            <button
+              type="button"
+              onClick={() => backupInputRef.current?.click()}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-[#E8E0D5] bg-[#FAF7F2] px-2.5 py-1 text-xs font-medium text-[#4A4038] hover:bg-[#EFE8DD]"
+              title="Import recipes & meal groups from a backup file"
+            >
+              <Upload className="h-3.5 w-3.5 text-[#C85A32]" />
+              <span>Import Backup</span>
+            </button>
+            {backupStatus && (
+              <span className="text-xs font-semibold text-[#4A7C59]">{backupStatus}</span>
+            )}
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 rounded-2xl bg-[#FAF7F2] p-1">

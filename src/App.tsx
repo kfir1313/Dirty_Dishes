@@ -219,6 +219,41 @@ export function App() {
     );
   };
 
+  const handleImportBackup = async (data: {
+    recipes: Recipe[];
+    mealGroups: MealGroup[];
+  }): Promise<number> => {
+    const existingIds = new Set(recipes.map((r) => r.id));
+    const newRecipes = data.recipes.filter((r) => r && r.id && !existingIds.has(r.id));
+
+    setRecipes((prev) => [...newRecipes, ...prev]);
+    setMealGroups((prev) => {
+      const existingGrpIds = new Set(prev.map((g) => g.id));
+      const newGroups = data.mealGroups.filter((g) => g && g.id && !existingGrpIds.has(g.id));
+      return [...newGroups, ...prev];
+    });
+
+    try {
+      const res = await fetch('/api/sync/import-local', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(data),
+      });
+      if (res.ok) {
+        const synced = (await res.json()) as {
+          recipes?: Recipe[];
+          mealGroups?: MealGroup[];
+        };
+        if (synced.recipes?.length) setRecipes(synced.recipes);
+        if (synced.mealGroups) setMealGroups(synced.mealGroups);
+      }
+    } catch {
+      // localStorage already updated
+    }
+
+    return newRecipes.length;
+  };
+
   const handleStartTimer = (label: string, seconds: number) => {
     setTimers((prev) => [
       ...prev,
@@ -307,6 +342,7 @@ export function App() {
             }}
             onDeleteRecipe={handleDeleteRecipe}
             onImportNew={() => setMode('import')}
+            onImportBackup={handleImportBackup}
             onCreateMealGroup={handleCreateMealGroup}
             onDeleteMealGroup={handleDeleteMealGroup}
             onToggleRecipeInGroup={handleToggleRecipeInGroup}
